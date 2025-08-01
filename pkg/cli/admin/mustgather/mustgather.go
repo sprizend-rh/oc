@@ -51,6 +51,7 @@ import (
 
 const (
 	gatherContainerName = "gather"
+	commandPIDFile      = "/run/bash-must-gather.pid"
 )
 
 var (
@@ -83,13 +84,18 @@ var (
 
 	volumeUsageCheckerScript = `
 echo "volume percentage checker started....."
+target_dir="%s"
+usage_percentage_limit="%d"
+pidfile="%s"
 while true; do
-usage_percentage=$(df -P "%s" | awk 'NR==2 {print $5}' | sed 's/%%//')
+usage_percentage=$(df -P "$target_dir" | awk 'NR==2 {print $5}' | sed 's/%%//')
 echo "volume usage percentage $usage_percentage"
-if [ "$usage_percentage" -gt "%d" ]; then
-	echo "Disk usage exceeds the volume percentage of %d for mounted directory. Exiting..."
-	# kill gathering process in gather container to prevent disk to use more.
-	pkill --signal SIGKILL -f %s
+if [ "$usage_percentage" -gt "$usage_percentage_limit" ]; then
+	echo "Disk usage exceeds the volume percentage of ${usage_percentage_limit} for mounted directory. Exiting..."
+	# Kill the gathering process in gather container to prevent disk to use more.
+	# The parent bash PID is stored in a PID file.
+	# Send SIGKILL to all child processes.
+	pkill --signal SIGKILL -P "$(cat "$pidfile")"
 	exit 1
 fi
 sleep 5
@@ -938,7 +944,7 @@ func (o *MustGatherOptions) newPod(node, image string, hasMaster bool) *corev1.P
 	}
 
 	cleanedSourceDir := path.Clean(o.SourceDir)
-	volumeUsageChecker := fmt.Sprintf(volumeUsageCheckerScript, cleanedSourceDir, o.VolumePercentage, o.VolumePercentage, executedCommand)
+	volumeUsageChecker := fmt.Sprintf(volumeUsageCheckerScript, cleanedSourceDir, o.VolumePercentage, commandPIDFile)
 
 	ret := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -968,7 +974,7 @@ func (o *MustGatherOptions) newPod(node, image string, hasMaster bool) *corev1.P
 					Image:           image,
 					ImagePullPolicy: corev1.PullIfNotPresent,
 					// always force disk flush to ensure that all data gathered is accessible in the copy container
-					Command: []string{"/bin/bash", "-c", fmt.Sprintf("%s & %s; sync", volumeUsageChecker, executedCommand)},
+					Command: []string{"/bin/bash", "-c", fmt.Sprintf("echo ${$} > '%s'; %s & %s; sync", commandPIDFile, volumeUsageChecker, executedCommand)},
 					Env: []corev1.EnvVar{
 						{
 							Name: "NODE_NAME",
