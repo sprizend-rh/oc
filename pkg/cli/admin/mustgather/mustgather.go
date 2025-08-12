@@ -86,19 +86,30 @@ var (
 echo "volume percentage checker started....."
 target_dir="%s"
 usage_percentage_limit="%d"
-pidfile="%s"
+gathercmd="%s"
+eval "$gathercmd" &
+# Capture its PID immediately using the $! special variable
+gather_pid=$!
+echo "Gather process started with PID: $gather_pid"
+
 while true; do
-usage_percentage=$(df -P "$target_dir" | awk 'NR==2 {print $5}' | sed 's/%%//')
-echo "volume usage percentage $usage_percentage"
-if [ "$usage_percentage" -gt "$usage_percentage_limit" ]; then
-	echo "Disk usage exceeds the volume percentage of ${usage_percentage_limit} for mounted directory. Exiting..."
-	# Kill the gathering process in gather container to prevent disk to use more.
-	# The parent bash PID is stored in a PID file.
-	# Send SIGKILL to all child processes.
-	pkill --signal SIGKILL -P "$(cat "$pidfile")"
-	exit 1
-fi
-sleep 5
+	if ! kill -0 "$gather_pid" 2>/dev/null; then
+        echo "Gather process (PID: $gather_pid) has completed. Exiting monitor."
+        break  # Exit the while loop
+    fi
+    # --- Standard disk usage check ---
+    usage_percentage=$(df -P "$target_dir" | awk 'NR==2 {print $5}' | sed 's/%%//')
+    echo "volume usage percentage $usage_percentage"
+
+    if [ "$usage_percentage" -gt "$usage_percentage_limit" ]; then
+        echo "Disk usage exceeds the volume percentage of ${usage_percentage_limit} for mounted directory. Exiting..."
+        # Kill the exact PID we have stored.
+        kill -9 "$gather_pid"
+        echo "Gather process terminated."
+		exit 1
+    fi
+    
+    sleep 5
 done`
 )
 
@@ -944,7 +955,7 @@ func (o *MustGatherOptions) newPod(node, image string, hasMaster bool) *corev1.P
 	}
 
 	cleanedSourceDir := path.Clean(o.SourceDir)
-	volumeUsageChecker := fmt.Sprintf(volumeUsageCheckerScript, cleanedSourceDir, o.VolumePercentage, commandPIDFile)
+	volumeUsageChecker := fmt.Sprintf(volumeUsageCheckerScript, cleanedSourceDir, o.VolumePercentage, executedCommand)
 
 	ret := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -974,7 +985,7 @@ func (o *MustGatherOptions) newPod(node, image string, hasMaster bool) *corev1.P
 					Image:           image,
 					ImagePullPolicy: corev1.PullIfNotPresent,
 					// always force disk flush to ensure that all data gathered is accessible in the copy container
-					Command: []string{"/bin/bash", "-c", fmt.Sprintf("echo ${$} > '%s'; %s & %s; sync", commandPIDFile, volumeUsageChecker, executedCommand)},
+					Command: []string{"/bin/bash", "-c", fmt.Sprintf("%s; sync", volumeUsageChecker)},
 					Env: []corev1.EnvVar{
 						{
 							Name: "NODE_NAME",
