@@ -106,7 +106,7 @@ while true; do
         # Kill the exact PID we have stored.
         kill -9 "$gather_pid"
         echo "Gather process terminated."
-		exit 1
+		exit 0
     fi
     
     sleep 5
